@@ -1,4 +1,4 @@
-# MedLedger
+# medledger
 
 A coursework prototype of an audit log for access to electronic health records. A gateway encrypts each access event
 and sends the same hash-chained block to three audit nodes, each of which signs and stores its own copy. The assignment
