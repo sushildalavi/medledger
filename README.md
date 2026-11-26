@@ -148,7 +148,7 @@ Design:
 - All services read one `config.json`, which contains the master, index and token secrets and every node's shared
   secret. Any audit node can therefore decrypt every record and forge tokens, so the audit companies are not separated
   from the gateway in the way the design intends.
-- Running nodes on other machines does not work without code changes. `seed.py` issues certificates only for `127.0.0.1`
+- Running nodes on other machines does not work with what `seed.py` generates. `seed.py` issues certificates only for `127.0.0.1`
   and `localhost`, so TLS verification of a remote node fails, and each node needs the shared `config.json` described
   above. Nodes load their public keys from that file too.
 - `companyA` is a single point of failure and trust for reads and for choosing the next block, in both modes. If it is
@@ -158,8 +158,8 @@ Design:
 
 Consistency:
 
-- A write is not atomic. In `strict` mode a rejected write stays on every node that accepted it. With one node down, the
-  other two keep growing and all later writes are rejected, even after the node returns.
+- A write is not atomic. In `strict` mode a rejected write stays on every node that accepted it. If companyB or companyC
+  misses a write while down, the other nodes keep growing and all later writes are rejected, even after it returns.
 - There is no catch-up protocol, so a node that misses a write stays behind in either mode.
 - Concurrent writes are not serialised. In test runs, parallel requests were often rejected, sometimes left the chains
   diverged, and once left a node with an invalid chain of its own.
