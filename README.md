@@ -1,111 +1,196 @@
 # MedLedger
 
-## What this is
+A coursework prototype of an audit log for access to electronic health records. A gateway encrypts each access event
+and sends the same hash-chained block to three audit nodes, each of which signs and stores its own copy. The assignment
+goals were privacy, identification and authorization, queries, immutability and decentralization. The
+[limitations](#limitations) section says where the implementation falls short of them.
 
-A prototype audit-logging system for electronic health records that satisfies five goals: privacy, identification & authorization, queries, immutability, decentralization. Audit records are encrypted, hash-chained across three independent audit-company nodes, and signed per node. A single tampered node is detected by cross-node majority comparison.
+It is not suitable for real patient data.
 
-All inter-service traffic is HTTPS with self-signed certs. The gateway pins each node's cert via a CA bundle (no `verify=False` anywhere). The CLI pins the gateway's cert. A vanilla-JS web UI is served by the gateway.
+## How it works
+
+```
+CLI or web UI  --HTTPS-->  gateway :9000  --HTTPS-->  companyA :8001
+                                                      companyB :8002
+                                                      companyC :8003
+```
+
+Writing an event:
+
+1. A doctor or admin posts `patient_id` and an action (`create`, `delete`, `change`, `query`, `print` or `copy`).
+2. The gateway reads the chain tip from `companyA`, derives a per-patient key, encrypts the record with AES-256-GCM and
+   builds the block. Outside the ciphertext, a stored block identifies the patient only by an HMAC of the ID.
+3. Each node checks the index, previous hash, event ID and block hash, signs the hash with its Ed25519 key and appends
+   the block to its `chain.jsonl`.
+4. In `strict` mode the gateway reports success after three acknowledgements; in `quorum` mode after two.
+
+Reading: the gateway fetches blocks from `companyA` only and decrypts them. A patient can read only their own records.
+
+Verification (`GET /verify`): each node replays its chain from the genesis block, recomputing hashes, checking links and
+verifying its own signatures. The gateway then compares the stored block hashes across the three chains.
 
 ## Layout
 
 ```
-gateway/      Flask service: auth, RBAC, replication, queries, verify, web UI hosting
-node/         Flask service: per-company audit node (3 instances)
-medcrypto/    AES-GCM, HKDF, HMAC, PBKDF2, Ed25519, tokens, canonical JSON, TLS cert gen
-web/          single-page web UI (vanilla HTML/CSS/JS)
+gateway/      Flask service: authentication, roles, replication, queries, verification, web UI hosting
+node/         Flask service: audit node (run three times)
+medcrypto/    AES-GCM, HKDF, HMAC, PBKDF2, Ed25519, tokens, canonical JSON, TLS certificate generation
+web/          single-page UI in plain HTML, CSS and JavaScript
 cli.py        client: login, access, query, query-all, verify
-attacker.py   internal-attacker simulation: 3 tamper modes
-seed.py       deterministic setup of users, keys, secrets, TLS certs, genesis blocks
-scripts/      run_local.sh, demo.sh, reset.sh, tamper_demo.sh
-data/         per-node chain.jsonl files (gitignored)
-keys/         per-node Ed25519 keypairs (gitignored)
-certs/        TLS cert/key per service + node_bundle.pem (gitignored)
+attacker.py   edits a node's chain file to simulate an insider
+seed.py       creates users, keys, secrets, TLS certificates and genesis blocks
+scripts/      runLocal.sh, demo.sh, tamperDemo.sh, reset.sh
 ```
 
-## Setup (single machine)
+Running `seed.py` creates `config.json`, `keys/`, `certs/` and `data/`; running the services adds `logs/`. All are
+ignored by Git.
+
+## Running it
+
+Requires Python 3.10 or newer. The scripts below were run on macOS with Python 3.10 and 3.14.
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python seed.py            # generates users, keys, TLS certs, genesis blocks
-./scripts/run_local.sh    # starts gateway :9000 + nodes :8001/2/3 over TLS
+python seed.py
+./scripts/runLocal.sh      # gateway on :9000, nodes on :8001-8003; Ctrl+C stops them
 ```
 
-Open the web UI: `https://127.0.0.1:9000` — accept the self-signed cert warning. Sign in as e.g. `doctor_01` with password `pw_doctor_01`.
-
-## End-to-end demo
+In a second terminal, with the virtual environment active:
 
 ```bash
-./scripts/demo.sh         # login, generate all 6 actions, query, verify
-./scripts/tamper_demo.sh  # baseline -> 3 tamper modes -> detection
+./scripts/demo.sh          # logs in, writes all six actions, queries, verifies
+./scripts/tamperDemo.sh    # tampers with companyA three times and verifies after each
 ```
 
-## Multi-machine deployment
+The three tamper steps accumulate on the same chain, so the second and third verifications would fail even if their own
+change went unnoticed. To start clean, stop the services, run `./scripts/reset.sh`, then `python seed.py`.
 
-The gateway and each audit node read URLs from `config.json`. To run a node on a different machine:
+For the web UI, open <https://127.0.0.1:9000> and accept the self-signed certificate warning.
 
-1. Run `python seed.py` once on the gateway machine. This generates all keys, certs, secrets, and the per-node configuration.
-2. Copy these files to the remote node machine:
-   - `config.json`
-   - `keys/<node>_ed25519.pem` and `keys/<node>_ed25519.pub`
-   - `certs/<node>.crt` and `certs/<node>.key`
-   - `data/<node>/chain.jsonl`
-   - the source tree (or `pip install` the same deps)
-3. On the remote machine, edit `config.json` so `nodes.<node>.bind_host` is `0.0.0.0` (bind all interfaces) or its specific LAN IP, then start it:
+The CLI can also be used directly:
 
-   ```bash
-   python -m node.server --node-id companyB --host 0.0.0.0
-   ```
+```bash
+python cli.py access --user doctor_01 --patient patient_01 --action query
+python cli.py query --user patient_01 --patient patient_01
+python cli.py query-all --user audit_company_A
+python cli.py verify --user admin
+```
 
-4. On the gateway machine, edit `config.json` so `nodes.<node>.url` is `https://<remote-ip-or-hostname>:8002`, then start the gateway normally.
+## Users and roles
 
-The gateway verifies each node's TLS cert against the pinned `certs/node_bundle.pem`, so cert verification keeps working across machines (the CA bundle was built on the gateway machine and is the source of truth).
+`seed.py` creates `patient_01` to `patient_10`, `doctor_01` to `doctor_03`, `audit_company_A`, `audit_company_B`,
+`audit_company_C` and `admin`. Each password is `pw_<username>`.
 
-## Cryptographic stack
+| Role | Can do |
+|---|---|
+| patient | Query their own records |
+| doctor | Write access events |
+| audit | Query all records |
+| admin | Write events, query all, view encrypted node storage |
+
+Any signed-in user, whatever the role, can run verification.
+
+## HTTP API
+
+Gateway endpoints. Tokens are sent as `Authorization: Bearer <token>` and expire after one hour.
+
+| Endpoint | Roles |
+|---|---|
+| `POST /auth/login` with `{"user", "password"}` | none |
+| `POST /ehr/access` with `{"patient_id", "action", "timestamp"?}` | doctor, admin |
+| `GET /audit/patient/<patient_id>` | patient (own), audit, admin |
+| `GET /audit/all` | audit, admin |
+| `GET /verify` | any signed-in user |
+| `GET /nodes`, `GET /admin/storage/<node_id>` | admin |
+| `GET /health`, `GET /`, `GET /web/<file>` | none |
+
+Each node serves `GET /node/health` openly, and `GET /node/chain`, `GET /node/verify` and `POST /node/append` to
+callers that send the node's `X-Gateway-Auth` value.
+
+## Configuration
+
+`seed.py` writes `config.json`. The setting meant to be edited is `replication.mode` (`strict` or `quorum`). Restart the
+gateway after changing it, and note that running `seed.py` again overwrites the file.
+
+## Cryptography
 
 | Concern | Mechanism |
 |---|---|
-| At-rest record encryption | AES-256-GCM, AAD = `index ‖ event_id ‖ patient_id_hash` |
-| Per-patient key derivation | HKDF-SHA256 from a master secret held only by the gateway |
-| Patient-ID indexing | HMAC-SHA256 (no plaintext patient_id in storage) |
+| Record encryption | AES-256-GCM; associated data is the canonical JSON of `index`, `event_id`, `patient_id_hash` |
+| Per-patient keys | HKDF-SHA256 from one master secret |
+| Patient index | HMAC-SHA256 of the patient ID |
 | Block linkage | SHA-256 hash chain |
-| Per-node block attestation | Ed25519 signature on `block_hash` |
-| Gateway → node auth | per-node shared secret in `X-Gateway-Auth` (HMAC of body) |
-| Service transport | TLS 1.2+ (self-signed certs, pinned via CA bundle) |
-| Tokens | HMAC-SHA256-signed JSON |
+| Node attestation | Ed25519 signature over the block hash |
+| Gateway to node | HMAC-SHA256 of the request body with a per-node shared secret |
+| Transport | TLS with self-signed certificates; clients verify against the generated certificates |
+| Tokens | HMAC-SHA256 signed JSON |
 | Passwords | PBKDF2-HMAC-SHA256, 200,000 iterations, per-user salt |
 
-## External packages (disclosed)
+## Tamper detection
+
+Observed by running `attacker.py` against one node and then verifying:
+
+| Change to one node's file | That node's own replay | Cross-node hash comparison |
+|---|---|---|
+| `modify-ciphertext` | fails | no difference reported |
+| `delete-block` | fails | reports differences |
+| `modify-prev-hash` | fails | no difference reported |
+
+All three leave the system status `compromised`. Two of them are caught only because the node honestly replays its own
+file: the comparison reads each block's stored `hash` field, and the gateway neither recomputes hashes nor checks
+signatures. A malicious node that reports a valid replay and keeps the stored hashes would not be detected.
+
+## Limitations
+
+Design:
+
+- All services read one `config.json`, which contains the master, index and token secrets and every node's shared
+  secret. Any audit node can therefore decrypt every record and forge tokens, so the audit companies are not separated
+  from the gateway in the way the design intends.
+- Running nodes on other machines does not work without code changes. `seed.py` issues certificates only for `127.0.0.1`
+  and `localhost`, so TLS verification of a remote node fails, and each node needs the shared `config.json` described
+  above. Nodes load their public keys from that file too.
+- `companyA` is a single point of failure and trust for reads and for choosing the next block, in both modes. If it is
+  down, writes and queries return HTTP 500. If its file is altered, queries can silently omit records.
+- The gateway trusts one bundle of all three node certificates rather than pinning one certificate to each node.
+- The `X-Gateway-Auth` value for read requests is the HMAC of an empty body, so it never changes for a given node.
+
+Consistency:
+
+- A write is not atomic. In `strict` mode a rejected write stays on every node that accepted it. With one node down, the
+  other two keep growing and all later writes are rejected, even after the node returns.
+- There is no catch-up protocol, so a node that misses a write stays behind in either mode.
+- Concurrent writes are not serialised. In test runs, parallel requests were often rejected, sometimes left the chains
+  diverged, and once left a node with an invalid chain of its own.
+
+Behaviour:
+
+- Events can be written for any patient ID, but `query-all` only decrypts `patient_01` to `patient_10` and drops others
+  without an error.
+- Records that fail to decrypt are skipped silently. Queries do not verify the chain first.
+- Doctors report access events themselves; there is no real EHR system behind them.
+- In the web UI, the Storage Inspector's Reload button does nothing, and the overview shows a block count of 0 to
+  non-admin users while the chains are healthy.
+
+Prototype shortcuts:
+
+- Secrets and private keys are files on local disk; there is no KMS or HSM.
+- Services run on the Flask development server.
+- Passwords are predictable, there is no rate limiting or token revocation, and the web UI keeps the token in
+  `localStorage`.
+- Equal patient HMACs let anyone reading a chain file count events per patient.
+- Collusion between all three nodes is out of scope.
+
+There are no automated tests. The demo scripts are the end-to-end check.
+
+## Dependencies
 
 | Package | Used for |
 |---|---|
-| Flask | gateway and audit node HTTP servers, static file serving |
-| cryptography | AES-256-GCM, Ed25519, HKDF, RSA + X.509 cert generation |
-| requests | gateway → node HTTP calls (cert verification via pinned bundle) |
+| Flask | gateway and node HTTP servers |
+| cryptography | AES-256-GCM, Ed25519, HKDF, RSA and X.509 certificate generation |
+| requests | HTTPS calls from the gateway and CLI |
 
-Everything else uses the Python standard library (`hmac`, `hashlib`, `secrets`, `json`, `base64`, `time`, `argparse`, `os`, `pathlib`, `threading`, `uuid`, `dataclasses`, `ssl`, `ipaddress`, `datetime`).
-
-## Roles
-
-| Role | Permissions |
-|---|---|
-| patient | Query only their own audit logs |
-| doctor | Generate EHR access events |
-| audit | Query all audit logs |
-| admin | Generate events, query all, run system verify, view raw encrypted storage |
-
-## Seeded users
-
-`patient_01` … `patient_10`, `doctor_01`–`doctor_03`, `audit_company_A`/`B`/`C`, `admin`. Default password for every seeded user: `pw_<username>` (see `seed.py`).
-
-## What's prototype-grade vs production
-
-This is a prototype. The following are explicitly listed as limitations in the report rather than fixed in code:
-
-- **Self-signed certs.** Production would use CA-signed certs or a private PKI. The pinning model (CA bundle) is the right shape but the certs themselves are throwaway.
-- **Local key storage.** All long-term secrets (Ed25519 private keys, master/index/token secrets, gateway↔node shared secrets, TLS keys) live on disk. Production would use a KMS/HSM with policy-controlled key release.
-- **Werkzeug dev server.** Flask's built-in server is fine for the demo. Production would put the apps behind a hardened WSGI server (gunicorn/uWSGI) and a reverse proxy.
-- **No catch-up protocol.** Strict 3-of-3 mode demands all nodes be online. Quorum 2-of-3 mode is implemented but a node that misses a write during downtime stays behind permanently — there is no reconciliation.
-- **No real EHR.** The audit system trusts that authenticated doctors honestly report access events. The assignment explicitly does not require a real EHR access-control component.
-- **`patient_id_hash` allows frequency analysis.** An observer of `chain.jsonl` can count events per hashed patient (without knowing the patient identity). Acceptable for prototype scope.
-- **Bounded threat model.** A filesystem-level attacker on one node can rewrite that node's chain; we detect this via local replay + cross-node comparison. Collusion of all three audit companies is out of scope.
+The rest is the Python standard library: `argparse`, `base64`, `collections`, `datetime`, `functools`, `hashlib`,
+`hmac`, `ipaddress`, `json`, `os`, `pathlib`, `secrets`, `sys`, `threading`, `time` and `uuid`.
