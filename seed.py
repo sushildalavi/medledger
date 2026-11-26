@@ -1,8 +1,9 @@
 """
-Seed deterministic users, keys, secrets, and genesis blocks.
+Seed the demo users, keys, secrets, TLS certificates and genesis blocks.
 
-Run once before starting the system. Idempotent: re-running rewrites all
-keys/secrets/users and clears the on-disk chains.
+Run once before starting the system. Usernames and passwords are fixed; keys,
+secrets and certificates are random. Re-running replaces all of them and
+clears the on-disk chains.
 """
 
 import json
@@ -177,7 +178,7 @@ def main() -> None:
     print(f"Wrote {CONFIG.relative_to(ROOT)}")
     print(f"Seeded {len(users)} users")
     print(f"Generated Ed25519 keypairs for {', '.join(NODES)}")
-    print(f"Generated TLS cert/key for gateway + each node")
+    print("Generated TLS cert/key for gateway + each node")
     print(f"Wrote node CA bundle: {tls['node_bundle_path']}")
     print(f"Wrote genesis block to {len(NODES)} chains")
 

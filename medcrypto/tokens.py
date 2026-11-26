@@ -1,5 +1,4 @@
 import base64
-import hmac as _hmac
 import secrets
 import time
 

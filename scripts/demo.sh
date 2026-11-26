@@ -3,8 +3,6 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-GATEWAY="http://127.0.0.1:9000"
-
 run() {
   echo ""
   echo "$ $*"
